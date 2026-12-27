@@ -1,0 +1,4 @@
+# Fixed one-year, one-journal pilot. No author or citation filters.
+query = 'JOURNAL:"Breast Cancer Research" AND TITLE:"breast cancer" AND FIRST_PDATE:[2024-01-01 TO 2024-12-31] AND OPEN_ACCESS:Y AND LICENSE:cc-by AND HAS_FT:Y AND SRC:MED NOT PUB_TYPE:"Review"'
+# Stop if the query grows beyond this size. Never take the top N silently.
+max_records = 150
