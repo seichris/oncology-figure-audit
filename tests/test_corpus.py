@@ -145,3 +145,64 @@ def test_run_name_is_local(name):
     with pytest.raises(ValueError):
         run_dir(name)
     assert run_dir("study-2024") == Path(".audit/study-2024")
+
+
+def test_snapshot_repair_requires_frozen_contents(tmp_path, monkeypatch):
+    from dataclasses import asdict
+
+    from oncofig.corpus import restore_images
+    from oncofig.network import BUCKET
+    from oncofig.storage import digest
+
+    f = Figure(VERSION, "A", "example", BUCKET + VERSION + "/A.jpg", digest(b"original"))
+    snapshot = {"articles": {"PMC123": {"figures": [asdict(f)]}}}
+    calls = []
+
+    def fetch_image(self, url, *, cache):
+        calls.append(url)
+        assert not cache
+        return b"original" if len(calls) == 1 else b"changed"
+
+    monkeypatch.setattr(Source, "get", fetch_image)
+    restore_images(tmp_path, snapshot)
+    restore_images(tmp_path, snapshot)
+    assert calls == [f.source]
+    assert f.load(tmp_path) == b"original"
+    f.path(tmp_path).write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="Remote file has changed"):
+        restore_images(tmp_path, snapshot)
+    assert f.path(tmp_path).read_bytes() == b"damaged"
+
+
+def test_reject_cross_run_reuse_and_bad_config(tmp_path):
+    from oncofig.corpus import fetch
+    from oncofig.storage import save
+
+    study = tmp_path / "study.toml"
+    study.write_text("max_records=3")
+    with pytest.raises(ValueError, match="query"):
+        fetch(study, tmp_path)
+    study.write_text('query="title"\nmax_records=1001')
+    with pytest.raises(ValueError, match="max_records"):
+        fetch(study, tmp_path)
+    study.write_text('query="title"\nmax_records=10')
+    save(tmp_path / "manifest.json", {"complete": True, "synthetic": True})
+    with pytest.raises(ValueError, match="another snapshot"):
+        fetch(study, tmp_path)
+    assert not (tmp_path / "study.json").exists()
+
+
+def test_no_redirect_or_foreign_origin(tmp_path):
+    from oncofig.network import BUCKET
+
+    def redirect(request):
+        assert request.url.host == "pmc-oa-opendata.s3.amazonaws.com"
+        return httpx.Response(302, headers={"Location": "https://example.net/"})
+
+    with httpx.Client(transport=httpx.MockTransport(redirect), follow_redirects=True) as client:
+        src = Source(client, tmp_path)
+        with pytest.raises(httpx.HTTPStatusError):
+            src.get(BUCKET + "version")
+        with pytest.raises(ValueError, match="Unrecognized"):
+            src.get("https://pmc-oa-opendata.s3.amazonaws.com.example.org/test.xml")
+    assert not list(tmp_path.iterdir())

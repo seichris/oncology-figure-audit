@@ -19,12 +19,12 @@ class Source:
         self.cache = cache
         self.next_request = 0.0
 
-    def get(self, url: str, checksum: str | None = None) -> bytes:
+    def get(self, url: str, checksum: str | None = None, *, cache: bool = True) -> bytes:
         if not url.startswith((BUCKET, SEARCH + "?")):
             raise ValueError("Unrecognized source")
         key = digest(url.encode())
         path = self.cache / key
-        if path.exists():
+        if cache and path.exists():
             data = path.read_bytes()
             if verified(data, checksum):
                 return data
@@ -43,7 +43,7 @@ class Source:
                 if not verified(data, checksum):
                     raise ValueError("Empty object or PMC checksum mismatch")
                 # Figure bytes are stored separately by content digest.
-                if checksum is None or ".xml" in url:
+                if cache:
                     write(path, data)
                 return data
             except (httpx.HTTPStatusError, httpx.TransportError) as exc:

@@ -1,0 +1,68 @@
+:root {
+  color-scheme: light;
+  --bg: #f5f6f1; --paper: #fff; --ink: #172f32; --soft: #52696a;
+  --edge: #d3ddda; --accent: #006a59; --mint: #deefe6; --warn: #fff2d6;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui,sans-serif; font-variant-numeric: tabular-nums }
+main,header { max-width: 1160px; margin: auto; padding: 0 32px }
+header, .row, .between { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+header, .between { justify-content: space-between }
+header { padding-block: 22px; border-bottom: 1px solid var(--edge); font-size: 15px; font-weight: 650 }
+.brand { display: flex; align-items: center; gap: 12px }
+.mark { width: 25px; height: 25px; border: 2px solid currentColor; border-radius: 3px; position: relative }
+.mark::after { position: absolute; content: ""; inset: 5px -5px -5px 5px; background: #42b99999; border: 2px solid var(--accent); border-radius: 3px }
+.tag, .kicker { font: 650 11px/1.4 ui-monospace, monospace; text-transform: uppercase; letter-spacing: 1.15px }
+.tag { background: var(--mint); color: #155d4b; border-radius: 5px; padding: 5px 9px }
+.neutral { background: #e9eeeb; color: var(--soft) }
+.warn { background: var(--warn); color: #80550c }
+.kicker { color: var(--accent); margin: 0 0 8px }
+.hero { margin: 34px 0 24px }
+h1,h2,h3,p, figure { margin: 0 }
+h1 { font: 500 clamp(36px,5vw,56px)/1.07 Georgia,serif; letter-spacing: -.04em }
+h2 { font-size: 23px; letter-spacing: -.65px; line-height: 1.3 }
+h3 { font-size: 18px; letter-spacing: -.3px }
+p { color: var(--soft); margin-top: 8px }
+a { color: var(--accent); text-underline-offset: 3px }
+code { font: 13px ui-monospace,monospace; overflow-wrap: anywhere }
+.stats, .panel, article { background: var(--paper); border: 1px solid var(--edge); border-radius: 12px }
+.stats { display: grid; grid-template-columns: repeat(4,1fr); overflow: hidden }
+.stat { padding: 20px 24px; color: var(--soft); font-size: 14px }
+.stat + .stat { border-left: 1px solid var(--edge) }
+.stat strong { display: block; font-size: 34px; font-weight: 550; letter-spacing: -1.3px; line-height: 1.15; color: var(--ink); margin-bottom: 4px }
+.stat:last-child { background: var(--ink); color: #dcf2ea }
+.stat:last-child strong { color: #fff }
+.panel,article { padding: 20px 24px; margin: 16px 0 }
+.panel { font-size: 14px }
+.panel p { max-width: 90ch }
+.lead { max-width: 85ch }
+.bar { height: 7px; background: #e1e9e5; border-radius: 4px; margin: 14px 0 8px; overflow: hidden }
+.bar div { height: 100%; background: var(--accent) }
+.section { margin: 36px 0 12px }
+.small, figcaption, .note { font-size: 14px; color: var(--soft) }
+.triptych,.columns { display: grid; gap: 16px; margin-top: 18px; grid-template-columns: repeat(3,minmax(0,1fr)) }
+.columns { grid-template-columns: repeat(2,minmax(0,1fr)) }
+img { display: block; width: 100%; height: auto; border-radius: 5px; background: #142326; object-fit: contain; aspect-ratio: 1.38 }
+.columns img { background: #f2f4f3; aspect-ratio: 1.3; margin-bottom: 12px }
+figcaption { margin-top: 6px }
+summary { cursor: pointer; color: var(--accent); font-weight: 600 }
+details { margin-top: 16px; border-top: 1px solid var(--edge); padding-top: 14px; font-size: 14px; overflow-wrap: anywhere }
+details.panel { padding: 16px 24px }
+table { width: 100%; border-collapse: collapse; margin: 12px 0; text-align: left; font-size: 14px }
+td,th { padding: 9px 10px; border-bottom: 1px solid var(--edge) }
+td:last-child, th:last-child { text-align: right }
+.note { margin-top: 16px; border-left: 3px solid #65afa1; padding-left: 14px; overflow-wrap: anywhere }
+footer { margin: 42px 0; padding-top: 18px; border-top: 1px solid var(--edge); font-size: 13px; color: var(--soft) }
+@media (max-width: 680px) {
+  header, main { padding-inline: 16px }
+  header { gap: 16px; padding-block: 16px }
+  .hero { margin: 24px 0 18px }
+  .stats { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .stat, .panel, article, details.panel { padding: 16px }
+  .stat:nth-child(3) { border-left: 0; border-top: 1px solid var(--edge) }
+  .stat strong { font-size: 28px }
+  .triptych, .columns { grid-template-columns: minmax(0,1fr) }
+  .triptych img { aspect-ratio: auto; max-height: 320px }
+  td,th { padding: 8px 4px; font-size: 12px }
+  .tag { font-size: 10px }
+}

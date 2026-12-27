@@ -1,19 +1,61 @@
 # Oncology Figure Audit
 
-Screen published figures for visual overlap on a laptop. The first study covers 2024 research articles in *Breast Cancer Research* with “breast cancer” in the title. No selection by author or citation count.
+[![Tests](https://github.com/seichris/oncology-figure-audit/actions/workflows/test.yml/badge.svg)](https://github.com/seichris/oncology-figure-audit/actions/workflows/test.yml)
 
-This is an independent pilot informed by [Casey Handmer’s audit guide](https://science.caseyhandmer.com/playbook/) and [figure-screen](https://github.com/CHandmer/figure-screen). Similarity can arise from legitimate reuse, shared data or standard layouts. It says nothing on its own about intent or scientific validity.
+Find matching regions in published figures and inspect them side by side. This Python tool compares images on a CPU, checks the alignment against deliberately shifted copies and builds an offline HTML review sheet. It needs no GPU, API key or model subscription.
 
-## Collect the pilot
+**A match is a reason to look more closely.** Shared illustrations, standard chart labels, credited reuse and common controls can all match. Visual similarity alone cannot establish error or intent.
 
-Install [uv](https://docs.astral.sh/uv/) and run from the checkout.
+## Try it with known answers
+
+From a checkout with [uv](https://docs.astral.sh/uv/) installed, run
 
 ~~~sh
 uv sync --locked
-uv run oncofig fetch studies/bcr-2024.toml --run bcr-2024
-uv run pytest
+uv run --offline oncofig controls
 ~~~
 
-The search uses the [Europe PMC REST API](https://europepmc.org/RestfulWebService). The source of full text and images is the U.S. National Library of Medicine, [NIH NLM NCBI PubMed Central Article Datasets on AWS](https://registry.opendata.aws/ncbi-pmc/). See the [dataset terms](https://pmc-oa-opendata.s3.amazonaws.com/README.txt). No endorsement is implied. Local snapshots may become outdated. Check article and figure credits before any reuse.
+Open `.audit/controls/report.html`. The generated examples include whole-image copies, JPEG recompression, a rotated and resized crop, mirrors, contrast reversal and small patches. Each pair shows both images, a registered overlay and expandable source layouts. Gray indicates similar **luminance**. Green and magenta reveal differences. The highlighted polygon traces the outer matching points and can include unrelated pixels.
 
-Results stay under the ignored directory `.audit/`. Keep all paper-level data and review notes local. Do not post unverified matches. Rerunning the same name resumes the same snapshot. Use a fresh name for an updated search.
+## Run the first study
+
+[The pilot query](studies/bcr-2024.toml) selects open-access research articles in *Breast Cancer Research* first published in 2024 with “breast cancer” in the title. No selection by author or citation count. The query covers a slice of a single journal and cannot represent oncology as a whole.
+
+~~~sh
+uv run oncofig fetch studies/bcr-2024.toml --run bcr-2024
+uv run --offline oncofig screen --run bcr-2024
+~~~
+
+Open `.audit/bcr-2024/report.html`. The summary distinguishes articles with figures, files with enough detail for a region search, candidate pairs and pairs retained for inspection. Check both complete figures and captions before interpreting any crop. The search compares separate files, including files in the same paper. It cannot find two panels repeated inside one file.
+
+- `fetch` uses the [Europe PMC REST API](https://europepmc.org/RestfulWebService) and the [NLM cloud service](https://pmc.ncbi.nlm.nih.gov/tools/pmcaws/). Rerun it with the same name to resume interrupted collection or restore missing images against frozen digests. A fresh name requests a new snapshot.
+- `screen` works from the local snapshot. An incomplete collection stops the scan. Use `--workers 1` to reduce peak memory during feature extraction.
+- `report` rebuilds the sheet from saved results. Run `uv run --offline oncofig report --run bcr-2024` to include the latest notes.
+
+## Review privately
+
+Copy a pair ID from the sheet and replace `PAIR_ID` below. The command prompts for your reason so it need not appear in shell history.
+
+~~~sh
+uv run --offline oncofig review --run bcr-2024 PAIR_ID needs-context
+~~~
+
+Use `artifact` for a detector error, `explained` for understood overlap, `needs-context` for uncertainty, `second-review` for an independent read or `reopen` to revisit a decision. An `ai-note` adds an observation without changing the human review state. Prior entries remain in `reviews.json`. Only notes on unchanged evidence appear on a regenerated sheet.
+
+**Keep `.audit/` private.** It contains third-party images, local records and unverified comparisons. The report embeds the images. Sharing the HTML shares the evidence. Please use synthetic examples in public issues. This tool sends no reports or correspondence.
+
+## How it works
+
+The [methods and limitations](docs/methods.md) cover selection, matching thresholds, calibration, review and next steps. This independent implementation draws on [Casey Handmer’s playbook](https://science.caseyhandmer.com/playbook/) and [figure-screen](https://github.com/CHandmer/figure-screen).
+
+In Codex, the [local environment](.codex/environments/environment.toml) provides actions to run synthetic controls, check the code or rebuild an existing pilot report. New worktrees install the locked dependencies. They do not download papers or copy private data.
+
+~~~sh
+uv run --offline ruff check
+uv run --offline ruff format --check
+uv run --offline pytest
+~~~
+
+## Sources
+
+Europe PMC supplies discovery metadata. The U.S. National Library of Medicine supplies full text and images through the [NIH NLM NCBI PubMed Central Article Datasets on AWS](https://registry.opendata.aws/ncbi-pmc/). The first pilot accessed the datasets on 27 December 2026. See the [dataset terms](https://pmc-oa-opendata.s3.amazonaws.com/README.txt). No endorsement is implied. Local snapshots may become outdated. Check article and figure credits before any reuse.

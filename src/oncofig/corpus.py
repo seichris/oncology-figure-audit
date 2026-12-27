@@ -144,10 +144,10 @@ def collect(source: Source, folder: Path, pmcid: str) -> dict:
         entry = folder / "objects" / digest(url.encode())
         if entry.exists():
             fig = Figure(version, label, caption, url, entry.read_text())
-            if fig.path(folder).is_file() and verified(fig.load(folder), md5):
+            if fig.path(folder).is_file() and verified(fig.path(folder).read_bytes(), md5):
                 paper["figures"].append(asdict(fig))
                 continue
-        data = source.get(url, md5)
+        data = source.get(url, md5, cache=False)
         fig = Figure(version, label, caption, url, digest(data))
         write(fig.path(folder), data)
         write(entry, fig.sha256.encode())
@@ -155,20 +155,43 @@ def collect(source: Source, folder: Path, pmcid: str) -> dict:
     return {**paper, "status": "included" if paper["figures"] else "no_main_figures"}
 
 
+def restore_images(folder: Path, snapshot: dict) -> None:
+    """Repair missing files only if the remote content still matches the frozen digest."""
+    with httpx.Client(headers={"User-Agent": "OncologyFigureAudit/0.1"}, timeout=30) as client:
+        src = Source(client, folder / "cache")
+        for paper in snapshot["articles"].values():
+            for record in paper["figures"]:
+                fig = Figure(**record)
+                path = fig.path(folder)
+                if path.is_file() and digest(path.read_bytes()) == fig.sha256:
+                    continue
+                if not fig.source.startswith(BUCKET):
+                    raise ValueError("Unexpected image location")
+                data = src.get(fig.source, cache=False)
+                if digest(data) != fig.sha256:
+                    raise ValueError("Remote file has changed. Start a fresh run.")
+                write(path, data)
+
+
 def fetch(study: Path, folder: Path) -> dict:
     config = tomllib.loads(study.read_text())
-    cap = config["max_records"]
-    if not 1 <= cap <= 1000:
+    if not isinstance(config.get("query"), str) or not config["query"].strip():
+        raise ValueError("A study needs a non-empty Europe PMC query")
+    cap = config.get("max_records")
+    if type(cap) is not int or not 1 <= cap <= 1000:
         raise ValueError("max_records must be between 1 and 1000")
     spec = folder / "study.json"
+    manifest_path = folder / "manifest.json"
+    if manifest_path.exists() and not spec.exists():
+        raise ValueError("Run already belongs to another snapshot. Pick a fresh run name.")
     if spec.exists():
         if read(spec)["config"] != config:
             raise ValueError("Run already belongs to a different study. Pick a fresh run name.")
     else:
         save(spec, {"started_at": now(), "config": config})
-    manifest_path = folder / "manifest.json"
-    if manifest_path.exists() and read(manifest_path)["complete"]:
-        return read(manifest_path)
+    if manifest_path.exists() and (snapshot := read(manifest_path))["complete"]:
+        restore_images(folder, snapshot)
+        return snapshot
     params = urlencode({"query": config["query"], "format": "json", "pageSize": cap})
     with httpx.Client(headers={"User-Agent": "OncologyFigureAudit/0.1"}, timeout=30) as client:
         src = Source(client, folder / "cache")

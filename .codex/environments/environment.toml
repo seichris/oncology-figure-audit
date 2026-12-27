@@ -1,0 +1,22 @@
+version = 1
+name = "Oncology Figure Audit"
+
+[setup]
+script = "uv sync --locked"
+
+[[actions]]
+name = "Run synthetic controls"
+icon = "test"
+command = "uv run --locked oncofig controls"
+
+[[actions]]
+name = "Check code"
+icon = "test"
+command = """
+uv run --locked ruff check && uv run --locked ruff format --check && uv run --locked pytest
+"""
+
+[[actions]]
+name = "Rebuild local pilot report"
+icon = "tool"
+command = "uv run --locked oncofig report --run bcr-2024"
