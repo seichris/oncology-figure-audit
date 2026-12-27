@@ -23,7 +23,11 @@ The detector sees image bytes without author, paper title, retraction status or 
 | Geometry | Rematch the pair with brute-force L2, a 0.75 nearest-neighbor ratio and reciprocal matches. Count each rounded pixel location once. Fit a similarity transform by RANSAC within 2.5 pixels. Require at least 10 inliers, scale from 0.33 to 3, at least 24 pixels in each dimension and a hull of at least 900 square pixels on both sides. |
 | Aligned detail | Compare high-pass luminance over at least 800 valid pixels in the target hull. Subtract a Gaussian blur with σ = 2 pixels. Require Pearson correlation ≥ 0.60 and a gain ≥ 0.20 over the strongest of four controls shifted six pixels left, right, up or down. Retain the best accepted transform per pair. |
 
-The search is approximate. The number of possible pairs describes the pool, not how many reached geometric verification. Smooth images, small panels, compression, repeated motifs and large rescalings can reduce recall. Similar figure templates can produce strong correlations even when the displayed values differ. A single file containing two similar panels is outside this pilot. Scores are measurements, not probabilities.
+One additional check targets low-texture charts and other files that can lack enough keypoints. For pairs still unmatched, look for one complete image inside another at native scale. Both images must have sides between 64 and 4,096 pixels, and the smaller must cover at least 10% of the larger by area. The check uses grayscale previews of non-overlapping 8 × 8 blocks, excluding nearly flat previews. It refines a coarse correlation of at least 0.50 within eight pixels of the proposed location in each direction.
+
+The native-scale check requires luminance correlation ≥ 0.98, high-pass correlation ≥ 0.92 and a gain of at least 0.02 over the strongest shifted control. It also requires that 1 minus the high-pass correlation be at most one fifth of the same quantity for that control. This accommodates long edges that stay similar under a parallel shift, while rejecting equally good alignments of periodic patterns. The scale and orientation must remain unchanged. This check is quadratic in the number of files and is intended for bounded studies.
+
+The search is approximate. The report distinguishes all possible pairs from the subset selected for geometric verification. Smooth images, small panels, compression, repeated motifs and large rescalings can reduce recall. Similar figure templates can produce strong correlations even when the displayed values differ. A single file containing two similar panels is outside this pilot. Correlation scores measure agreement in image detail. They do not give probabilities of inappropriate reuse.
 
 ## Calibration
 
@@ -42,6 +46,12 @@ uv run --offline oncofig controls --run validation --seed 834701 --repeats 6
 
 These are local engineering checks on generated images. The pairs share source material and are not independent statistical observations. Passing them cannot establish a real-world false-positive rate or sensitivity. Approximate retrieval and floating-point results can vary across platforms.
 
+### Testing a local collection
+
+The `probe` command sorts unique files by SHA-256, skips `--offset` entries and alternates the next files between two transformations. JPEG quality is 78 for both. The second transformation first crops to roughly half the width and height, removing one quarter from each edge by default. With `--offset-crop` the last four digest bytes choose reproducible positions. A run requires at least twice `--per-case` distinct files beyond the offset.
+
+The augmented index contains all original files and all probes. Only the known source–copy pairs are verified and counted. Reports record the source index and which check accepted each pair or where it was missed. Probe images stay in memory and the original screen and review notes remain untouched. Two digest ranges separate the tested source files. They still share the same retrieval background and may include figures from the same paper.
+
 ## Human review
 
 1. Inspect both layouts, the marked areas, the registered crops and the shifted comparison. Distinguish shared text, axes, layout and illustrations from image content.
@@ -51,4 +61,4 @@ These are local engineering checks on generated images. The pairs share source m
 
 ## Next validation
 
-Measure sensitivity separately on chart-heavy, photographic and low-detail material. Use held-out, permission-cleared examples with known regions, and have reviewers label a blinded mix of positives and ordinary pairs. Freeze thresholds before evaluating a new cohort. A separate within-figure detector would require its own controls for repeated axes, shared components and adjacent panels.
+Extend the recovery checks to rescaled patches pasted inside larger figures, then compare chart-heavy, photographic and low-detail material. Use held-out, permission-cleared examples with known regions, and have reviewers label a blinded mix of positives and ordinary pairs. Freeze thresholds before evaluating a new cohort. A separate within-figure detector would require its own controls for repeated axes, shared components and adjacent panels.

@@ -161,3 +161,39 @@ def test_ai_notes_cannot_advance_review_and_changed_evidence_is_separate(tmp_pat
     html = report(tmp_path).read_text()
     assert "New observation" not in html and "Check source" not in html
     assert len(history(tmp_path)) == 3
+
+
+def test_probe_runs_in_memory_without_changing_review_data(tmp_path):
+    from oncofig.probe import probe
+
+    make_controls(tmp_path, 95, 1)
+    original = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    stored = {p.name for p in (tmp_path / "images").iterdir()}
+    data = probe(tmp_path, 2)
+    assert data["per_case"] == 2 and len(data["trials"]) == 4
+    assert {t["mode"] for t in data["trials"]} == {"jpeg", "center-crop"}
+    assert all(sum(counts.values()) == 2 for counts in data["totals"].values())
+    assert len({t["source_index"] for t in data["trials"]}) == 4
+    assert (tmp_path / "probe-0-2-center-crop.json").exists()
+    assert stored == {p.name for p in (tmp_path / "images").iterdir()}
+    assert not (tmp_path / "screen.json").exists()
+    for name, value in original.items():
+        assert (tmp_path / name).read_bytes() == value
+    with pytest.raises(ValueError, match="twice"):
+        probe(tmp_path, 100)
+
+
+def test_recovery_table_only_uses_its_own_snapshot(tmp_path):
+    from oncofig.report import recovery_checks
+
+    result = {
+        "manifest_sha256": "a",
+        "measured_at": "2026-01-19",
+        "per_case": 4,
+        "offset": 8,
+        "totals": {"jpeg": {"region": 1, "window": 2, "verification_miss": 1}},
+    }
+    save(tmp_path / "probe-8-4-center-crop.json", result)
+    assert not recovery_checks(tmp_path, "b")
+    table = recovery_checks(tmp_path, "a")
+    assert "9 to 16" in table and "3 / 4" in table

@@ -48,8 +48,10 @@ def context(fig: Figure, rgb: np.ndarray, side: str, hull: np.ndarray | None) ->
 
 def comparison(folder: Path, pair: dict, items: list[Figure]) -> str:
     a, b = items[pair["left"]], items[pair["right"]]
-    aa, bb = [scaled(decode(f.load(folder))) for f in (a, b)]
-    region = pair["kind"] == "region"
+    aa, bb = [decode(f.load(folder)) for f in (a, b)]
+    if pair["kind"] != "window":
+        aa, bb = scaled(aa), scaled(bb)
+    region = pair["kind"] != "pixel"
     left_hull = right_hull = None
     if region:
         matrix = np.array(pair["matrix"], np.float64)
@@ -68,7 +70,7 @@ def comparison(folder: Path, pair: dict, items: list[Figure]) -> str:
     labels = [
         "A · Aligned to B" if region else "A · Full figure",
         "B · Reference",
-        "Overlay · Gray indicates agreement",
+        "Overlay · Gray shows similar brightness",
     ]
     panels = "".join(
         f"<figure>{thumbnail(img, label)}<figcaption>{label}</figcaption></figure>"
@@ -84,7 +86,11 @@ def comparison(folder: Path, pair: dict, items: list[Figure]) -> str:
 def pair_card(folder, index, pair, items, event, case, ai_note):
     status = event["decision"] if event else ("planted" if case else "unreviewed")
     label = "Same article" if pair["within_article"] else "Different articles"
-    kind = "Identical RGB pixels" if pair["kind"] == "pixel" else "Aligned region"
+    kind = {
+        "pixel": "Identical RGB pixels",
+        "region": "Aligned region",
+        "window": "Native-scale copy candidate",
+    }[pair["kind"]]
     if case:
         label = "Control · " + case
     transform = [
@@ -95,9 +101,14 @@ def pair_card(folder, index, pair, items, event, case, ai_note):
     if transform:
         kind += " · " + " and ".join(transform)
     metrics = ""
-    if pair["kind"] == "region":
+    if pair["kind"] != "pixel":
+        support = (
+            f"{pair['inliers']} distinct inliers"
+            if pair["kind"] == "region"
+            else "Translation only"
+        )
         metrics = (
-            f'<p class="small">{pair["inliers"]} distinct inliers · Detail correlation {pair["correlation"]:.3f}'
+            f'<p class="small">{support} · Detail correlation {pair["correlation"]:.3f}'
             f" · Strongest shifted control {pair['shifted']:.3f}</p>"
         )
     note = f'<div class="note">{escape(event["note"])}</div>' if event else ""
@@ -143,8 +154,34 @@ def corpus_details(manifest, result, items):
         <p>{manifest["hits"]} search hits · {excluded} excluded at selection · {other} excluded at metadata check ·
         {no_images} without eligible main figures · {unavailable} graphic references unavailable.</p>
         <p><code>{escape(manifest["config"]["query"])}</code></p>
-        <table><thead><tr><th>PMC version</th><th>Figures</th><th>Region index</th></tr></thead>
+        <table><thead><tr><th>PMC version</th><th>Figures</th><th>Local features</th></tr></thead>
         <tbody>{rows}</tbody></table></details>"""
+
+
+def recovery_checks(folder: Path, manifest_sha256: str) -> str:
+    """Summarize existing local experiments without pooling possibly overlapping samples."""
+    rows = []
+    for path in sorted(folder.glob("probe-*-*-*crop.json")):
+        trial = read(path)
+        if trial["manifest_sha256"] != manifest_sha256:
+            continue
+        for mode, counts in sorted(trial["totals"].items()):
+            found = sum(int(counts.get(k, 0)) for k in ("pixel", "region", "window"))
+            total = int(trial["per_case"])
+            start = int(trial["offset"]) + 1
+            date = escape(trial["measured_at"][:10])
+            rows.append(
+                f"<tr><td>{date}</td><td>{start} to {start + 2 * total - 1}</td>"
+                f"<td>{escape(mode)}</td><td>{found} / {total}</td></tr>"
+            )
+    if not rows:
+        return ""
+    return f"""<details class="panel"><summary>Recovery checks on known copies</summary>
+        <p>Separate experiments on this snapshot, using JPEG copies and crops with known sources.
+        The ranges refer to digest order. Each range alternates between the two transformations.
+        Results apply only to those transformations and settings at test time.</p>
+        <table><thead><tr><th>Test date</th><th>Source range</th><th>Test</th><th>Found</th></tr></thead>
+        <tbody>{"".join(rows)}</tbody></table></details>"""
 
 
 def report(folder: Path) -> Path:
@@ -183,8 +220,13 @@ def report(folder: Path) -> Path:
     )
     if not cases:
         cases = '<div class="panel"><h3>No pairs reached the review threshold</h3><p>Small, smooth or heavily edited regions can escape detection. These results cannot rule out overlap.</p></div>'
+    native_summary = ""
+    if "native_indexed" in coverage:
+        native_summary = f"{coverage['native_indexed']:,} entered the native-scale check. "
     percent = 100 * coverage["region_indexed"] / coverage["figures"]
     extra = controls(folder) if demo else corpus_details(manifest, result, items)
+    if not demo:
+        extra += recovery_checks(folder, result["manifest_sha256"])
     title = "Synthetic controls" if demo else "Figure overlap review"
     tag = "Generated examples" if demo else "Private review"
     css = files("oncofig").joinpath("report.css").read_text()
@@ -199,10 +241,10 @@ def report(folder: Path) -> Path:
     <h1>{title}</h1>
     <p class="lead">Review matching pixels in context. Shared controls, common layouts and credited reuse can all produce overlaps. A match does not establish an error or intent.</p></div>
     <div class="stats">{blocks}</div>{extra}
-    <div class="panel"><div class="between"><h3>Region search coverage</h3><strong>{coverage["region_indexed"]:,} of {coverage["figures"]:,} figures · {percent:.1f}%</strong></div>
+    <div class="panel"><div class="between"><h3>Local feature coverage</h3><strong>{coverage["region_indexed"]:,} of {coverage["figures"]:,} figures · {percent:.1f}%</strong></div>
     <div class="bar"><div style="width:{percent:.3f}%"></div></div>
-    <p>{coverage["pixel_indexed"]:,} figures entered the identical-pixel check. Region matching requires enough texture and compares distinct files only. It skips repetitions inside a single figure.</p></div>
-    <div class="between section"><h2>Pair review</h2><span class="small">{coverage["same_pixels"]} exact · {coverage["review_pairs"] - coverage["same_pixels"]} regional</span></div>
+    <p>{coverage["pixel_indexed"]:,} figures entered the identical-pixel check. {native_summary}Local features require texture. All checks compare distinct files and skip repetitions inside a single figure.</p></div>
+    <div class="between section"><h2>Pair review</h2><span class="small">{coverage["same_pixels"]} exact · {coverage.get("native_matches", 0)} native · {coverage["review_pairs"] - coverage["same_pixels"] - coverage.get("native_matches", 0)} regional</span></div>
     {cases}
     <footer>Generated locally · {escape(result["screened_at"])} · Snapshot <code>{escape(result["manifest_sha256"][:12])}</code><br>
     {"All images are procedural controls." if demo else "Article data from Europe PMC and the U.S. National Library of Medicine, PubMed Central Article Datasets on AWS. This snapshot may be out of date. No endorsement is implied. Keep this report private."}

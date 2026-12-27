@@ -6,6 +6,10 @@ Find matching regions in published figures and inspect them side by side. This P
 
 **A match is a reason to look more closely.** Shared illustrations, standard chart labels, credited reuse and common controls can all match. Visual similarity alone cannot establish error or intent.
 
+![Two generated textures with a mirrored patch outlined in yellow and the aligned detail shown in gray](docs/synthetic-example.jpg)
+
+*Generated example. The outline follows a patch reflected into the second image. The overlay compares the aligned regions.*
+
 ## Try it with known answers
 
 From a checkout with [uv](https://docs.astral.sh/uv/) installed, run
@@ -26,11 +30,23 @@ uv run oncofig fetch studies/bcr-2024.toml --run bcr-2024
 uv run --offline oncofig screen --run bcr-2024
 ~~~
 
-Open `.audit/bcr-2024/report.html`. The summary distinguishes articles with figures, files with enough detail for a region search, candidate pairs and pairs retained for inspection. Check both complete figures and captions before interpreting any crop. The search compares separate files, including files in the same paper. It cannot find two panels repeated inside one file.
+Open `.audit/bcr-2024/report.html`. The summary distinguishes articles with figures, files with enough detail for a region search, candidate pairs and pairs retained for inspection. Check both complete figures and captions before interpreting any crop. The search compares separate files, including files in the same paper. A second pass catches native-scale copies even when a chart has few distinctive points. Neither pass compares two panels inside one file.
 
 - `fetch` uses the [Europe PMC REST API](https://europepmc.org/RestfulWebService) and the [NLM cloud service](https://pmc.ncbi.nlm.nih.gov/tools/pmcaws/). Rerun it with the same name to resume interrupted collection or restore missing images against frozen digests. A fresh name requests a new snapshot.
 - `screen` works from the local snapshot. An incomplete collection stops the scan. Use `--workers 1` to reduce peak memory during feature extraction.
 - `report` rebuilds the sheet from saved results. Run `uv run --offline oncofig report --run bcr-2024` to include the latest notes.
+
+## Measure what the screen can miss
+
+Test the detector on known transformations of the local image mix. These commands use separate groups of 64 files from the same snapshot. The second group uses varied crop positions.
+
+~~~sh
+uv run --offline oncofig probe --run bcr-2024
+uv run --offline oncofig probe --run bcr-2024 --offset 64 --offset-crop
+uv run --offline oncofig report --run bcr-2024
+~~~
+
+Each run tests 32 re-encoded copies and 32 cropped copies with the entire original collection present. The test copies stay in memory and never enter the review queue. Expand **Recovery checks on known copies** in the rebuilt sheet to see which transformations were recovered. They cannot establish how common problematic reuse is.
 
 ## Review privately
 

@@ -14,6 +14,7 @@ from .storage import digest
 MAX_PIXELS = 16_000_000
 LONG_EDGE = 1024
 MAX_POINTS = 1200
+STRIDE = 8
 MIN_INLIERS = 10
 # Reflection and contrast inversion are independent, including their combination.
 VARIANTS = ((False, False), (True, False), (False, True), (True, True))
@@ -24,6 +25,8 @@ class Features:
     pixel_hash: str | None
     xy: np.ndarray
     descriptors: np.ndarray
+    shape: tuple[int, int]
+    preview: np.ndarray | None
 
 
 def decode(raw: bytes) -> np.ndarray:
@@ -61,6 +64,14 @@ def describe(raw: bytes) -> Features:
     rgb = decode(raw)
     gray = cv.cvtColor(scaled(rgb), cv.COLOR_RGB2GRAY)
     pixel_hash = digest(str(rgb.shape).encode() + rgb.tobytes()) if gray.std() >= 3 else None
+    h, w = rgb.shape[:2]
+    preview = None
+    if pixel_hash and min(h, w) >= 64 and max(h, w) <= 4096:
+        rows, cols = h // STRIDE, w // STRIDE
+        native = cv.cvtColor(rgb[: rows * STRIDE, : cols * STRIDE], cv.COLOR_RGB2GRAY)
+        reduced = cv.resize(native, (cols, rows), interpolation=cv.INTER_AREA)
+        if reduced.std() >= 2:
+            preview = reduced
     sift = cv.SIFT_create(contrastThreshold=0.025)
     points = sift.detect(gray, texture_mask(gray)) if min(gray.shape) >= 32 else []
     # Spatial round-robin keeps one very busy panel from using every slot.
@@ -71,12 +82,18 @@ def describe(raw: bytes) -> Features:
     ordered = (p for row in zip_longest(*cells.values()) for p in row if p is not None)
     chosen = list(islice(ordered, MAX_POINTS))
     if len(chosen) < MIN_INLIERS:
-        return Features(pixel_hash, np.empty((0, 2), np.float32), np.empty((0, 128), np.float32))
+        return Features(
+            pixel_hash,
+            np.empty((0, 2), np.float32),
+            np.empty((0, 128), np.float32),
+            (h, w),
+            preview,
+        )
     keypoints, descriptors = sift.compute(gray, chosen)
     xy = np.array([p.pt for p in keypoints], dtype=np.float32)
     # RootSIFT. Squared L2 on these rows is proportional to squared Hellinger distance.
     descriptors /= np.maximum(descriptors.sum(axis=1, keepdims=True), 1)
-    return Features(pixel_hash, xy, np.sqrt(descriptors))
+    return Features(pixel_hash, xy, np.sqrt(descriptors), (h, w), preview)
 
 
 def transform(descriptors: np.ndarray, mirror: bool, negative: bool) -> np.ndarray:

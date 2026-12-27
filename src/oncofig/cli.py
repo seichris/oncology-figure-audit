@@ -8,6 +8,7 @@ import httpx
 
 from .controls import calibrate, evaluate
 from .corpus import fetch
+from .probe import probe
 from .report import report
 from .review import DECISIONS, record
 from .screen import screen
@@ -35,7 +36,22 @@ def arguments():
     review.add_argument("pair", help="Pair ID from the local review sheet")
     review.add_argument("decision", choices=DECISIONS)
     review.add_argument("--note", help="Explanation. If omitted, read a line from stdin.")
-    for command in (scan, render, review):
+    check = commands.add_parser(
+        "probe", help="Measure recovery on known transformations of local figures"
+    )
+    check.add_argument(
+        "--per-case",
+        type=int,
+        default=32,
+        help="Distinct source figures per transformation (default 32)",
+    )
+    check.add_argument(
+        "--offset", type=int, default=0, help="Skip this many distinct files in digest order"
+    )
+    check.add_argument(
+        "--offset-crop", action="store_true", help="Choose reproducible off-center crop locations"
+    )
+    for command in (scan, render, review, check):
         command.add_argument("--run", required=True)
     return parser.parse_args()
 
@@ -57,6 +73,13 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 1
+            return 0
+        if args.command == "probe":
+            measurement = probe(folder, args.per_case, args.offset, random_crop=args.offset_crop)
+            for mode, counts in measurement["totals"].items():
+                found = sum(counts.get(k, 0) for k in ("region", "pixel", "window"))
+                print(f"{mode}: {found}/{args.per_case} known pairs recovered")
+            print(folder / f"probe-{args.offset}-{args.per_case}-{measurement['crop']}.json")
             return 0
         if args.command == "controls":
             score = calibrate(folder, args.seed, args.repeats)

@@ -32,3 +32,6 @@ __pycache__/
 htmlcov/
 build/
 dist/
+
+# Reproducible, generated entirely by scripts/build_example.py
+!docs/synthetic-example.jpg

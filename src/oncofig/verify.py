@@ -97,7 +97,9 @@ def correlation(x: np.ndarray, y: np.ndarray) -> float:
     return float(np.sum(x * y) / norm) if norm > 1e-6 else 0.0
 
 
-def score(a: np.ndarray, b: np.ndarray, matrix: np.ndarray, hull: np.ndarray, negative: bool):
+def detail_metrics(
+    a: np.ndarray, b: np.ndarray, matrix: np.ndarray, hull: np.ndarray, negative: bool
+):
     aa, bb, mask = aligned(a, b, matrix, hull, negative)
     mask[:SHIFT, :] = mask[-SHIFT:, :] = mask[:, :SHIFT] = mask[:, -SHIFT:] = False
     if mask.sum() < 800:
@@ -115,7 +117,14 @@ def score(a: np.ndarray, b: np.ndarray, matrix: np.ndarray, hull: np.ndarray, ne
         for shift in (-SHIFT, SHIFT)
         for axis in (0, 1)
     ]
-    baseline = max(controls)
+    return actual, max(controls)
+
+
+def score(a: np.ndarray, b: np.ndarray, matrix: np.ndarray, hull: np.ndarray, negative: bool):
+    metrics = detail_metrics(a, b, matrix, hull, negative)
+    if metrics is None:
+        return None
+    actual, baseline = metrics
     if actual < MIN_CORRELATION or actual - baseline < MIN_GAIN:
         return None
     return actual, baseline
