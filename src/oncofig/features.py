@@ -14,6 +14,7 @@ from .storage import digest
 MAX_PIXELS = 16_000_000
 LONG_EDGE = 1024
 MAX_POINTS = 1200
+MAX_INDEX_POINTS = 400_000
 STRIDE = 8
 MIN_INLIERS = 10
 # Reflection and contrast inversion are independent, including their combination.
@@ -61,7 +62,10 @@ def texture_mask(gray: np.ndarray) -> np.ndarray:
 
 
 def describe(raw: bytes) -> Features:
-    rgb = decode(raw)
+    return describe_pixels(decode(raw))
+
+
+def describe_pixels(rgb: np.ndarray, *, max_points: int = MAX_POINTS) -> Features:
     gray = cv.cvtColor(scaled(rgb), cv.COLOR_RGB2GRAY)
     pixel_hash = digest(str(rgb.shape).encode() + rgb.tobytes()) if gray.std() >= 3 else None
     h, w = rgb.shape[:2]
@@ -72,28 +76,27 @@ def describe(raw: bytes) -> Features:
         reduced = cv.resize(native, (cols, rows), interpolation=cv.INTER_AREA)
         if reduced.std() >= 2:
             preview = reduced
+    xy, descriptors = local_points(gray, texture_mask(gray), max_points)
+    return Features(pixel_hash, xy, descriptors, (h, w), preview)
+
+
+def local_points(gray: np.ndarray, mask: np.ndarray | None, max_points: int):
     sift = cv.SIFT_create(contrastThreshold=0.025)
-    points = sift.detect(gray, texture_mask(gray)) if min(gray.shape) >= 32 else []
+    points = sift.detect(gray, mask) if min(gray.shape) >= 32 else []
     # Spatial round-robin keeps one very busy panel from using every slot.
     cells = defaultdict(list)
     for point in sorted(points, key=lambda p: -p.response):
         cell = tuple(int(c // 64) for c in point.pt)
         cells[cell].append(point)
     ordered = (p for row in zip_longest(*cells.values()) for p in row if p is not None)
-    chosen = list(islice(ordered, MAX_POINTS))
+    chosen = list(islice(ordered, max_points))
     if len(chosen) < MIN_INLIERS:
-        return Features(
-            pixel_hash,
-            np.empty((0, 2), np.float32),
-            np.empty((0, 128), np.float32),
-            (h, w),
-            preview,
-        )
+        return np.empty((0, 2), np.float32), np.empty((0, 128), np.float32)
     keypoints, descriptors = sift.compute(gray, chosen)
     xy = np.array([p.pt for p in keypoints], dtype=np.float32)
     # RootSIFT. Squared L2 on these rows is proportional to squared Hellinger distance.
     descriptors /= np.maximum(descriptors.sum(axis=1, keepdims=True), 1)
-    return Features(pixel_hash, xy, np.sqrt(descriptors), (h, w), preview)
+    return xy, np.sqrt(descriptors)
 
 
 def transform(descriptors: np.ndarray, mirror: bool, negative: bool) -> np.ndarray:
@@ -115,29 +118,63 @@ def identical(items: list[Features]) -> set[tuple[int, int]]:
     return {pair for group in groups.values() for pair in combinations(group, 2)}
 
 
-def shortlist(items: list[Features]) -> dict[tuple[int, int], set[tuple[bool, bool]]]:
-    """Find candidate pairs by votes from distinctive local descriptors."""
-    pairs = defaultdict(set)
-    counts = [len(item.xy) for item in items]
-    if np.count_nonzero(counts) < 2:
-        return {}
-    owners = np.repeat(np.arange(len(items)), counts)
-    cv.setRNGSeed(42)
-    vectors = np.concatenate([item.descriptors for item in items])
-    index = cv.flann_Index(vectors, {"algorithm": 1, "trees": 4})
+def index_ranges(items: list[Features]) -> list[range]:
+    """Keep complete files together and bound the size of each resident FLANN index."""
+    groups = []
+    start = count = 0
     for i, item in enumerate(items):
-        if not len(item.xy):
-            continue
-        for variant in VARIANTS:
-            query = transform(item.descriptors, *variant)
-            ids, distances = index.knnSearch(query, 6, params={"checks": 64})
-            targets = owners[ids]
-            distances[targets == i] = np.inf
-            best = distances.argmin(axis=1)
-            first, second = np.partition(distances, 1, axis=1)[:, :2].T
-            # OpenCV FLANN returns squared Euclidean distances.
-            keep = (first < 0.6**2) & (first < 0.8**2 * second)
-            votes = np.bincount(targets[np.arange(len(ids)), best][keep], minlength=len(items))
-            for j in np.flatnonzero(votes >= 4).tolist():
-                pairs[min(i, j), max(i, j)].add(variant)
+        if count and count + len(item.xy) > MAX_INDEX_POINTS:
+            groups.append(range(start, i))
+            start, count = i, 0
+        count += len(item.xy)
+    if count:
+        groups.append(range(start, len(items)))
+    return groups
+
+
+def combine_neighbors(previous, targets, distances):
+    """Merge partial nearest-neighbor lists *before* excluding the query figure."""
+    owners = np.hstack((previous[0], targets))
+    values = np.hstack((previous[1], distances))
+    best = np.argsort(values, axis=1, kind="stable")[:, :6]
+    return np.take_along_axis(owners, best, axis=1), np.take_along_axis(values, best, axis=1)
+
+
+def shortlist(
+    items: list[Features], *, query_ids: set[int] | None = None
+) -> dict[tuple[int, int], set[tuple[bool, bool]]]:
+    """Vote against the entire corpus. Only probes restrict who needs to cast votes."""
+    pairs = defaultdict(set)
+    if sum(bool(len(item.xy)) for item in items) < 2:
+        return {}
+    cv.setRNGSeed(42)
+    groups = index_ranges(items)
+    pending = {}
+    for block, group in enumerate(groups, 1):
+        owners = np.repeat(np.array(group, dtype=np.int32), [len(items[i].xy) for i in group])
+        vectors = np.concatenate([items[i].descriptors for i in group])
+        index = cv.flann_Index(vectors, {"algorithm": 1, "trees": 4})
+        for i, item in enumerate(items):
+            if not len(item.xy) or (query_ids is not None and i not in query_ids):
+                continue
+            for variant in VARIANTS:
+                query = transform(item.descriptors, *variant)
+                ids, distances = index.knnSearch(query, 6, params={"checks": 64})
+                targets = owners[ids]
+                if block > 1:
+                    targets, distances = combine_neighbors(
+                        pending.pop((i, variant)), targets, distances
+                    )
+                if block < len(groups):
+                    pending[i, variant] = targets, distances
+                    continue
+                distances[targets == i] = np.inf
+                best = distances.argmin(axis=1)
+                first, second = np.partition(distances, 1, axis=1)[:, :2].T
+                # OpenCV FLANN returns squared Euclidean distances.
+                keep = (first < 0.6**2) & (first < 0.8**2 * second)
+                votes = np.bincount(targets[np.arange(len(ids)), best][keep], minlength=len(items))
+                for j in np.flatnonzero(votes >= 4).tolist():
+                    pairs[min(i, j), max(i, j)].add(variant)
+        del index, vectors
     return dict(pairs)

@@ -144,7 +144,12 @@ def collect(source: Source, folder: Path, pmcid: str) -> dict:
         entry = folder / "objects" / digest(url.encode())
         if entry.exists():
             fig = Figure(version, label, caption, url, entry.read_text())
-            if fig.path(folder).is_file() and verified(fig.path(folder).read_bytes(), md5):
+            path = fig.path(folder)
+            if (
+                path.is_file()
+                and verified(data := path.read_bytes(), md5)
+                and digest(data) == fig.sha256
+            ):
                 paper["figures"].append(asdict(fig))
                 continue
         data = source.get(url, md5, cache=False)
@@ -173,6 +178,13 @@ def restore_images(folder: Path, snapshot: dict) -> None:
                 write(path, data)
 
 
+def search_url(config: dict) -> str:
+    params = urlencode(
+        {"query": config["query"], "format": "json", "pageSize": config["max_records"]}
+    )
+    return f"{SEARCH}?{params}"
+
+
 def fetch(study: Path, folder: Path) -> dict:
     config = tomllib.loads(study.read_text())
     if not isinstance(config.get("query"), str) or not config["query"].strip():
@@ -189,13 +201,13 @@ def fetch(study: Path, folder: Path) -> dict:
             raise ValueError("Run already belongs to a different study. Pick a fresh run name.")
     else:
         save(spec, {"started_at": now(), "config": config})
-    if manifest_path.exists() and (snapshot := read(manifest_path))["complete"]:
+    snapshot = read(manifest_path) if manifest_path.exists() else None
+    if snapshot and snapshot["complete"]:
         restore_images(folder, snapshot)
         return snapshot
-    params = urlencode({"query": config["query"], "format": "json", "pageSize": cap})
     with httpx.Client(headers={"User-Agent": "OncologyFigureAudit/0.1"}, timeout=30) as client:
         src = Source(client, folder / "cache")
-        raw = src.get(f"{SEARCH}?{params}")
+        raw = src.get(search_url(config))
         payload = json.loads(raw)
         selected, exclusions = select(payload, cap)
         if not selected:
@@ -209,6 +221,11 @@ def fetch(study: Path, folder: Path) -> dict:
             "errors": {},
             "complete": False,
         }
+        if snapshot and snapshot["search_sha256"] != manifest["search_sha256"]:
+            raise ValueError("Search changed during collection. Pick a fresh run name.")
+        # Each object is cached as it arrives. Recheck that cache on resume but
+        # avoid rewriting the entire manifest for every already-verified paper.
+        completed = len(snapshot["articles"]) if snapshot else 0
         for i, pmcid in enumerate(selected, 1):
             try:
                 paper = collect(src, folder, pmcid)
@@ -218,7 +235,8 @@ def fetch(study: Path, folder: Path) -> dict:
                 progress = f"{type(exc).__name__}: {exc}"
                 manifest["errors"][pmcid] = progress
             print(f"{i}/{len(selected)} {pmcid} {progress}", file=sys.stderr, flush=True)
-            save(manifest_path, manifest)
+            if (i == 1 and not snapshot) or (i > completed and i % 10 == 0):
+                save(manifest_path, manifest)
     manifest.update(complete=not manifest["errors"], finished_at=now())
     save(manifest_path, manifest)
     return manifest

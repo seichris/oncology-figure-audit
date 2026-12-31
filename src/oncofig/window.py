@@ -1,6 +1,7 @@
 """Translation-only fallback for whole images and native-scale crops with few keypoints."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import cv2 as cv
 import numpy as np
@@ -14,6 +15,12 @@ MIN_NATIVE_GAIN = 0.02
 MAX_RESIDUAL_RATIO = 0.20
 
 
+@dataclass
+class WindowCoverage:
+    compared: int = 0
+    refined: int = 0
+
+
 def locate(search: np.ndarray, template: np.ndarray) -> tuple[float, tuple[int, int]]:
     values = cv.matchTemplate(search, template, cv.TM_CCOEFF_NORMED)
     _, peak, _, location = cv.minMaxLoc(values)
@@ -21,7 +28,11 @@ def locate(search: np.ndarray, template: np.ndarray) -> tuple[float, tuple[int, 
 
 
 def window_match(
-    i: int, j: int, items: list[Features], image: Callable[[int], np.ndarray]
+    i: int,
+    j: int,
+    items: list[Features],
+    image: Callable[[int], np.ndarray],
+    counts: WindowCoverage | None = None,
 ) -> Match | None:
     """One file must fit entirely inside the other without rotation or resampling."""
     big, small = sorted((i, j), key=lambda k: items[k].shape, reverse=True)
@@ -30,9 +41,13 @@ def window_match(
     h, w = part.shape
     if w > width or w * h < 0.10 * width * height or part.preview is None or full.preview is None:
         return None
+    if counts is not None:
+        counts.compared += 1
     coarse, (x, y) = locate(full.preview, part.preview)
     if coarse < 0.50:
         return None
+    if counts is not None:
+        counts.refined += 1
     # Search a small native-resolution neighborhood around the best block alignment.
     left, top = max(0, (x - 1) * STRIDE), max(0, (y - 1) * STRIDE)
     search = image(big)[top : (y + 1) * STRIDE + h, left : (x + 1) * STRIDE + w]

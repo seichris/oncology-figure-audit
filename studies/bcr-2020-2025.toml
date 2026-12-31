@@ -1,0 +1,4 @@
+# The pilot eligibility criteria across six complete calendar years in one search.
+query = 'JOURNAL:"Breast Cancer Research" AND TITLE:"breast cancer" AND FIRST_PDATE:[2020-01-01 TO 2025-12-31] AND OPEN_ACCESS:Y AND LICENSE:cc-by AND HAS_FT:Y AND SRC:MED NOT PUB_TYPE:"Review"'
+# Reject incomplete searches. Deduplicate across all six years before collection.
+max_records = 1000

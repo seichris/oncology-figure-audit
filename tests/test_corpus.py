@@ -206,3 +206,205 @@ def test_no_redirect_or_foreign_origin(tmp_path):
         with pytest.raises(ValueError, match="Unrecognized"):
             src.get("https://pmc-oa-opendata.s3.amazonaws.com.example.org/test.xml")
     assert not list(tmp_path.iterdir())
+
+
+def test_offline_archive_and_screen_replay_with_annual_coverage(tmp_path, monkeypatch):
+    from oncofig.controls import encode, texture
+    from oncofig.corpus import search_url
+    from oncofig.network import BUCKET
+    from oncofig.report import annual_coverage
+    from oncofig.screen import screen
+    from oncofig.snapshot import replay_collection, verify_run
+    from oncofig.storage import digest, read, save, write
+
+    def forbid_network(*args, **kwargs):
+        pytest.fail("Offline verification attempted to connect")
+
+    monkeypatch.setattr(httpx.Client, "stream", forbid_network)
+    data = encode(texture(203, 112))
+    spec = {
+        "started_at": "2020-04-04",
+        "config": {"max_records": 20, "query": "FIRST_PDATE:[2020-01-01 TO 2025-12-31]"},
+    }
+    save(tmp_path / "study.json", spec)
+    cache = tmp_path / "cache"
+    search = cache / digest(search_url(spec["config"]).encode())
+    save(
+        search,
+        {
+            "hitCount": 2,
+            "resultList": {
+                "result": [
+                    {
+                        "pmcid": "PMC123",
+                        "isOpenAccess": "Y",
+                        "firstPublicationDate": "2020-01-01",
+                        "pubType": "research-article",
+                    },
+                    {
+                        "pmcid": "PMC124",
+                        "isOpenAccess": "Y",
+                        "firstPublicationDate": "2025-12-31",
+                        "pubType": "letter",
+                    },
+                ]
+            },
+        },
+    )
+    write(cache / digest(f"{BUCKET}?list-type=2&prefix=metadata/PMC123.".encode()), listing())
+    save(
+        cache / digest(f"{BUCKET}metadata/{VERSION}.json".encode()),
+        {
+            "pmcid": "PMC123",
+            "version": 2,
+            "is_pmc_openaccess": True,
+            "license_code": "CC BY",
+            "is_retracted": False,
+            "is_manuscript": False,
+            "xml_url": ref(VERSION + ".xml", JATS),
+            "media_urls": [ref("A.jpg", data)],
+        },
+    )
+    xml_file = cache / digest(f"{BUCKET}{VERSION}/{VERSION}.xml".encode())
+    write(xml_file, JATS)
+    img_file = tmp_path / "images" / digest(data)
+    write(img_file, data)
+    write(tmp_path / "objects" / digest(f"{BUCKET}{VERSION}/A.jpg".encode()), digest(data).encode())
+    paper = collect(Source(None, cache), tmp_path, "PMC123")
+    manifest = {
+        **spec,
+        "complete": True,
+        "search_sha256": digest(search.read_bytes()),
+        "hits": 2,
+        "exclusions": {"other_publication_type": 1},
+        "articles": {"PMC123": paper},
+    }
+    save(tmp_path / "manifest.json", manifest)
+    original = screen(tmp_path)
+    verified = verify_run(tmp_path)
+    assert verified["totals"]["files"] == 1 and verified["totals"]["unavailable"] == 1
+    assert len(verified["by_year"]) == 6
+    assert verified["by_year"]["2020"]["selected"] == 1
+    assert verified["by_year"]["2025"]["excluded_search"] == 1
+    assert read(tmp_path / "screen.json") == original
+    assert "Offline replay verified" in annual_coverage(tmp_path, original["manifest_sha256"])
+    assert not annual_coverage(tmp_path, "wrong")
+    save(tmp_path / "screen.json", {**original, "pairs": [{}]})
+    assert not annual_coverage(tmp_path, original["manifest_sha256"])
+    with pytest.raises(ValueError, match="not be reproduced"):
+        verify_run(tmp_path)
+    write(img_file, b"changed")
+    with pytest.raises(ValueError, match="offline verification"):
+        replay_collection(tmp_path, manifest)
+    assert img_file.read_bytes() == b"changed"
+    write(img_file, data)
+    write(xml_file, b"wrong XML")
+    with pytest.raises(ValueError, match="offline verification"):
+        replay_collection(tmp_path, manifest)
+    write(xml_file, JATS)
+    write(search, b"{}")
+    with pytest.raises(ValueError, match="Search response"):
+        replay_collection(tmp_path, manifest)
+
+
+def test_six_year_study_keeps_pilot_filters():
+    import tomllib
+
+    studies = Path(__file__).parents[1] / "studies"
+    pilot = tomllib.loads((studies / "bcr-2024.toml").read_text())
+    expanded = tomllib.loads((studies / "bcr-2020-2025.toml").read_text())
+    assert expanded["query"] == pilot["query"].replace(
+        "2024-01-01 TO 2024-12-31", "2020-01-01 TO 2025-12-31"
+    )
+    assert expanded["max_records"] == 1000
+
+
+def test_interrupted_stream_keeps_prior_result_and_no_partial_file(tmp_path):
+    from oncofig.storage import write, write_chunks
+
+    path = tmp_path / "report.html"
+    write(path, b"older sheet")
+
+    def blocks():
+        yield b"partial"
+        raise OSError("no space")
+
+    with pytest.raises(OSError, match="no space"):
+        write_chunks(path, blocks())
+    assert path.read_bytes() == b"older sheet" and list(tmp_path.iterdir()) == [path]
+
+
+def test_fetch_rechecks_prior_records_without_rewriting_prefix(tmp_path, monkeypatch):
+    from oncofig import corpus
+    from oncofig.storage import digest, read, save
+
+    config = {"query": "fixture", "max_records": 50}
+    spec = {"config": config, "started_at": "2020-03-01"}
+    study = tmp_path / "query.toml"
+    study.write_text('query="fixture"\nmax_records=50\n')
+    save(tmp_path / "study.json", spec)
+    records = [
+        {"pmcid": f"PMC{i}", "isOpenAccess": "Y", "pubType": "research-article"}
+        for i in range(101, 124)
+    ]
+    search = tmp_path / "cache" / digest(corpus.search_url(config).encode())
+    save(search, {"hitCount": len(records), "resultList": {"result": records}})
+    path = tmp_path / "manifest.json"
+    frozen = {
+        **spec,
+        "complete": False,
+        "search_sha256": digest(search.read_bytes()),
+        "articles": {r["pmcid"]: {} for r in records[:17]},
+        "errors": {},
+    }
+    save(path, frozen)
+    saves = []
+    calls = []
+
+    def fake_collect(src, folder, identifier):
+        calls.append(identifier)
+        return {"status": "no_main_figures", "figures": []}
+
+    def logged_save(file, manifest):
+        saves.append((len(manifest["articles"]), manifest["complete"]))
+        save(file, manifest)
+
+    monkeypatch.setattr(corpus, "collect", fake_collect)
+    monkeypatch.setattr(corpus, "save", logged_save)
+    assert corpus.fetch(study, tmp_path)["complete"]
+    assert calls == [r["pmcid"] for r in records]
+    assert saves == [(20, False), (23, True)]
+    save(path, frozen)
+    altered = read(search)
+    altered["metadata"] = "changed"
+    save(search, altered)
+    with pytest.raises(ValueError, match="Search changed"):
+        corpus.fetch(study, tmp_path)
+    assert read(path) == frozen
+
+
+def test_cached_metadata_round_trips_and_limits_decompression(tmp_path, monkeypatch):
+    import gzip
+
+    from oncofig import network
+    from oncofig.storage import digest, write
+
+    url = network.BUCKET + "metadata/example.json"
+    payload = b'{"caption":"' + b"synthetic " * 2200 + b'"}'
+    path = tmp_path / digest(url.encode())
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=payload))
+    ) as client:
+        assert Source(client, tmp_path).get(url) == payload
+    assert path.read_bytes().startswith(b"\x1f\x8b")
+    assert Source(None, tmp_path).get(url) == payload
+    write(path, payload)
+    assert Source(None, tmp_path).get(url) == payload
+    write(path, gzip.compress(payload)[:-5])
+    with pytest.raises(ValueError, match="offline verification"):
+        Source(None, tmp_path).get(url)
+    monkeypatch.setattr(network, "MAX_BYTES", 1000)
+    write(path, gzip.compress(payload))
+    with pytest.raises(ValueError, match="offline verification"):
+        Source(None, tmp_path).get(url)
+    assert len(network.cached(path)) == 1001

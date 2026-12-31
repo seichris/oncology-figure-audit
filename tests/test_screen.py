@@ -197,3 +197,26 @@ def test_recovery_table_only_uses_its_own_snapshot(tmp_path):
     assert not recovery_checks(tmp_path, "b")
     table = recovery_checks(tmp_path, "a")
     assert "9 to 16" in table and "3 / 4" in table
+
+
+def test_retrieval_merges_neighbors_across_blocks_before_voting(monkeypatch):
+    import oncofig.features as retrieval
+
+    a, b, c = [describe(encode(texture(seed, 112))) for seed in range(3)]
+    monkeypatch.setattr(retrieval, "MAX_INDEX_POINTS", min(len(f.xy) for f in (a, b, c)))
+    assert len(retrieval.index_ranges([a, b, c, a])) == 4
+    pairs = shortlist([a, b, c, a])
+    assert (False, False) in pairs[0, 3]
+    assert shortlist([a, b, c, a], query_ids={0, 3})[0, 3] == pairs[0, 3]
+    assert (0, 3) not in shortlist([a, b, c, a], query_ids={1, 2})
+    assert (0, 1) not in pairs and (0, 2) not in pairs
+    # A perfect tie across files is ambiguous. Per-block votes would accept both.
+    assert not shortlist([a, a, a])
+    assert not shortlist([a, a, a], query_ids={0, 2})
+    owners, distances = retrieval.combine_neighbors(
+        (np.array([[2, 2, 3, 3, 5, 5]]), np.array([[0.0, 1.0, 3.0, 5.0, 8.0, 9.0]])),
+        np.array([[1, 1, 1, 6, 6, 6]]),
+        np.array([[0.5, 2.0, 4.0, 6.0, 7.0, 8.0]]),
+    )
+    np.testing.assert_array_equal(owners, [[2, 1, 2, 1, 3, 1]])
+    np.testing.assert_array_equal(distances, [[0, 0.5, 1, 2, 3, 4]])

@@ -51,9 +51,21 @@ def geometry(a: Features, b: Features, mirror: bool, negative: bool):
         seen_b.add(ib)
     if len(left) < MIN_INLIERS:
         return None
-    src = np.array(left)
-    dst = np.array(right)
+    src, dst = np.array(left), np.array(right)
+    fit = fit_similarity(src, dst, mirror)
+    if fit is None:
+        return None
+    matrix, keep = fit
+    hull = footprint(src[keep], dst[keep], matrix)
+    if hull is None:
+        return None
+    return matrix, hull, int(keep.sum())
+
+
+def fit_similarity(src: np.ndarray, dst: np.ndarray, mirror: bool):
+    """Return the mapping in original coordinates and its consensus set."""
     if mirror:
+        src = src.copy()
         src[:, 0] *= -1
     matrix, mask = cv.estimateAffinePartial2D(
         src, dst, method=cv.RANSAC, ransacReprojThreshold=2.5, maxIters=2000, confidence=0.995
@@ -62,14 +74,16 @@ def geometry(a: Features, b: Features, mirror: bool, negative: bool):
         return None
     if mirror:
         matrix[:, 0] *= -1
+    return matrix, mask.ravel().astype(bool)
+
+
+def footprint(src: np.ndarray, dst: np.ndarray, matrix: np.ndarray):
     if not 0.33 <= np.linalg.norm(matrix[:, 0]) <= 3:
         return None
-    keep = mask.ravel().astype(bool)
-    for cloud in (src[keep], dst[keep]):
+    for cloud in (src, dst):
         if cv.contourArea(cv.convexHull(cloud)) < 900 or np.ptp(cloud, axis=0).min() < 24:
             return None
-    hull = np.rint(cv.convexHull(dst[keep]).reshape(-1, 2)).astype(np.int32)
-    return matrix, hull, int(mask.sum())
+    return np.rint(cv.convexHull(dst).reshape(-1, 2)).astype(np.int32)
 
 
 def aligned(a: np.ndarray, b: np.ndarray, matrix: np.ndarray, hull: np.ndarray, negative: bool):
