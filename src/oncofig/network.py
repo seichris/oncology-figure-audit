@@ -1,7 +1,9 @@
 """Single-stream public API client with a hard size bound and resumable local cache."""
 
+import gzip
 import hashlib
 import time
+import zlib
 from pathlib import Path
 
 import httpx
@@ -13,8 +15,30 @@ BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com/"
 MAX_BYTES = 16 * 1024 * 1024
 
 
+def cache_bytes(data: bytes) -> bytes:
+    """Keep small responses raw and losslessly compress large XML and JSON objects."""
+    if len(data) < 8192:
+        return data
+    compressed = gzip.compress(data, compresslevel=6, mtime=0)
+    return compressed if len(compressed) + 4096 < len(data) else data
+
+
+def cached(path: Path) -> bytes:
+    """Read both legacy and compressed responses under the same object bound."""
+    with path.open("rb") as stream:
+        magic = stream.read(2)
+        stream.seek(0)
+        if magic != b"\x1f\x8b":
+            return stream.read(MAX_BYTES + 1)
+        try:
+            with gzip.GzipFile(fileobj=stream) as compressed:
+                return compressed.read(MAX_BYTES + 1)
+        except (gzip.BadGzipFile, EOFError, zlib.error):
+            return b""
+
+
 class Source:
-    def __init__(self, client: httpx.Client, cache: Path):
+    def __init__(self, client: httpx.Client | None, cache: Path):
         self.client = client
         self.cache = cache
         self.next_request = 0.0
@@ -25,9 +49,11 @@ class Source:
         key = digest(url.encode())
         path = self.cache / key
         if cache and path.exists():
-            data = path.read_bytes()
-            if verified(data, checksum):
+            data = cached(path)
+            if len(data) <= MAX_BYTES and verified(data, checksum):
                 return data
+        if self.client is None:
+            raise ValueError("Missing or corrupt archive object in offline verification")
         for attempt in range(4):
             time.sleep(max(0, self.next_request - time.monotonic()))
             self.next_request = time.monotonic() + 0.4
@@ -44,7 +70,7 @@ class Source:
                     raise ValueError("Empty object or PMC checksum mismatch")
                 # Figure bytes are stored separately by content digest.
                 if cache:
-                    write(path, data)
+                    write(path, cache_bytes(data))
                 return data
             except (httpx.HTTPStatusError, httpx.TransportError) as exc:
                 delay = 2 ** (attempt + 1)

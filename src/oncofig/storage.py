@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,10 +19,23 @@ def digest(data: bytes) -> str:
 
 
 def write(path: Path, data: bytes) -> None:
+    write_chunks(path, (data,))
+
+
+def write_chunks(path: Path, chunks: Iterable[bytes]) -> None:
+    """Keep the previous output intact if generation or disk allocation fails."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        tmp.write(data)
-    Path(tmp.name).replace(path)
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            temporary = Path(tmp.name)
+            for block in chunks:
+                tmp.write(block)
+        temporary.replace(path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def save(path: Path, obj: object) -> None:

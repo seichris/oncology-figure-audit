@@ -13,9 +13,10 @@ import numpy as np
 from PIL import Image
 
 from .features import decode, scaled
+from .panels import KINDS, outlines
 from .review import current, evidence, history
 from .screen import figures
-from .storage import Figure, read, write
+from .storage import Figure, digest, read, write_chunks
 from .verify import aligned
 
 
@@ -28,12 +29,14 @@ def thumbnail(rgb: np.ndarray, alt: str) -> str:
     return f'<img loading="lazy" alt="{escape(alt)}" src="data:image/jpeg;base64,{data}">'
 
 
-def context(fig: Figure, rgb: np.ndarray, side: str, hull: np.ndarray | None) -> str:
+def context(fig: Figure, rgb: np.ndarray, side: str, hull: np.ndarray | None, second=None) -> str:
     image = rgb.copy()
-    if hull is not None:
-        for color, thickness in (((0, 0, 0), 6), ((255, 207, 69), 3)):
+    for outline, ink in ((hull, (255, 207, 69)), (second, (0, 225, 238))):
+        if outline is None:
+            continue
+        for color, thickness in (((0, 0, 0), 6), (ink, 3)):
             cv.polylines(
-                image, [np.rint(hull).astype(np.int32)], True, color, thickness, cv.LINE_AA
+                image, [np.rint(outline).astype(np.int32)], True, color, thickness, cv.LINE_AA
             )
     article = escape(fig.article)
     if re.fullmatch(r"PMC[0-9]+\.[0-9]+", fig.article):
@@ -48,17 +51,18 @@ def context(fig: Figure, rgb: np.ndarray, side: str, hull: np.ndarray | None) ->
 
 def comparison(folder: Path, pair: dict, items: list[Figure]) -> str:
     a, b = items[pair["left"]], items[pair["right"]]
-    aa, bb = [decode(f.load(folder)) for f in (a, b)]
+    panel = pair["kind"] in KINDS
+    aa = decode(a.load(folder))
+    bb = aa if panel else decode(b.load(folder))
     if pair["kind"] != "window":
-        aa, bb = scaled(aa), scaled(bb)
+        aa = scaled(aa)
+        bb = aa if panel else scaled(bb)
     region = pair["kind"] != "pixel"
     left_hull = right_hull = None
     if region:
         matrix = np.array(pair["matrix"], np.float64)
         right_hull = np.array(pair["hull"], np.int32)
-        left_hull = cv.transform(
-            right_hull[:, None, :].astype(np.float32), cv.invertAffineTransform(matrix)
-        )
+        left_hull, _ = outlines(matrix, right_hull)
         left, right, mask = aligned(aa, bb, matrix, right_hull, pair["negative"])
     else:
         left, right = aa, bb
@@ -72,10 +76,26 @@ def comparison(folder: Path, pair: dict, items: list[Figure]) -> str:
         "B · Reference",
         "Overlay · Gray shows similar brightness",
     ]
+    if panel:
+        # A/B/C labels printed on a plate may refer to entirely different panels.
+        labels[:2] = ["Gold region · Aligned to cyan", "Cyan region · Reference"]
     panels = "".join(
         f"<figure>{thumbnail(img, label)}<figcaption>{label}</figcaption></figure>"
         for img, label in zip((left, right, overlay), labels, strict=True)
     )
+    if panel:
+        layout = context(a, aa, "Both regions", left_hull, right_hull)
+        coordinates = []
+        for color, area in (("Gold", left_hull), ("Cyan", right_hull)):
+            x, y, w, h = cv.boundingRect(area)
+            coordinates.append(f"{color} at ({x}, {y}), {w} &times; {h}")
+        return (
+            f'<div class="triptych">{panels}</div>'
+            "<details><summary>Inspect both locations in the original figure and caption</summary>"
+            f"<p>{' · '.join(coordinates)}. Boxes in pixels from the top left of the "
+            f"{aa.shape[1]} &times; {aa.shape[0]} working image.</p>"
+            f'<div class="same-figure">{layout}</div></details>'
+        )
     return (
         f'<div class="triptych">{panels}</div>'
         '<details><summary>Inspect original layout and captions</summary><div class="columns">'
@@ -86,10 +106,15 @@ def comparison(folder: Path, pair: dict, items: list[Figure]) -> str:
 def pair_card(folder, index, pair, items, event, case, ai_note):
     status = event["decision"] if event else ("planted" if case else "unreviewed")
     label = "Same article" if pair["within_article"] else "Different articles"
+    if pair["kind"] in KINDS:
+        label = "Within one figure"
     kind = {
         "pixel": "Identical RGB pixels",
         "region": "Aligned region",
         "window": "Native-scale copy candidate",
+        "panel": "Aligned panels",
+        "panel-tile": "Matching panel interiors",
+        "panel-wide": "Aligned rectangular panels",
     }[pair["kind"]]
     if case:
         label = "Control · " + case
@@ -104,7 +129,7 @@ def pair_card(folder, index, pair, items, event, case, ai_note):
     if pair["kind"] != "pixel":
         support = (
             f"{pair['inliers']} distinct inliers"
-            if pair["kind"] == "region"
+            if pair["inliers"] is not None
             else "Translation only"
         )
         metrics = (
@@ -126,6 +151,20 @@ def pair_card(folder, index, pair, items, event, case, ai_note):
 
 def controls(folder):
     totals = read(folder / "controls.json")
+    if totals.get("scope") == "panels":
+        rows = "".join(
+            f"<tr><td>{escape(name)}</td><td>{v['detected']} / {v['planted']}</td>"
+            f"<td>{v['flagged_negatives']} / {v['negatives']}</td><td>{v['extras']}</td></tr>"
+            for name, v in sorted(totals["cases"].items())
+        )
+        return f"""<div class="panel"><div class="between">
+        <h3>{totals["detected"]} of {totals["planted"]} planted panel overlaps localized</h3>
+        <strong>{totals["flagged_negatives"]} of {totals["negative_figures"]} distractor figures flagged</strong></div>
+        <p>Only within-figure comparisons are scored. {totals["extra_regions"]} extra regions overall.
+        Counts apply to these generated plates only. Missed regions remain in controls.json.</p>
+        <details><summary>Recovery by condition</summary><table><thead><tr>
+        <th>Condition</th><th>Recovered / planted</th><th>Flagged / negative</th><th>Extras</th></tr></thead>
+        <tbody>{rows}</tbody></table></details></div>"""
     rows = "".join(
         f"<tr><td>{escape(name)}</td><td>{info['detected']} of {info['planted']}</td></tr>"
         for name, info in sorted(totals["cases"].items())
@@ -133,7 +172,7 @@ def controls(folder):
     return f"""<div class="panel"><div class="between">
         <h3>{totals["detected"]} of {totals["planted"]} planted overlaps detected</h3>
         <strong>{totals["unexpected"]} extra matches in {totals["other_pairs"]:,} other pairs</strong></div>
-        <p>These are generated textures. Scores on these examples do not estimate sensitivity or precision on scientific figures.</p>
+        <p>Between-file controls on generated textures. Scores on these examples do not estimate sensitivity or precision on scientific figures.</p>
         <details><summary>By transformation</summary><table><thead><tr><th>Condition</th><th>Detected</th></tr></thead>
         <tbody>{rows}</tbody></table></details></div>"""
 
@@ -161,27 +200,57 @@ def corpus_details(manifest, result, items):
 def recovery_checks(folder: Path, manifest_sha256: str) -> str:
     """Summarize existing local experiments without pooling possibly overlapping samples."""
     rows = []
-    for path in sorted(folder.glob("probe-*-*-*crop.json")):
+    for path in sorted(
+        [*folder.glob("probe-*-*-*crop.json"), *folder.glob("panel-probe-*-*-*crop.json")]
+    ):
         trial = read(path)
         if trial["manifest_sha256"] != manifest_sha256:
             continue
+        modes = 3 if path.name.startswith("panel-probe-") else 2
         for mode, counts in sorted(trial["totals"].items()):
-            found = sum(int(counts.get(k, 0)) for k in ("pixel", "region", "window"))
+            found = sum(
+                int(counts.get(k, 0))
+                for k in ("pixel", "region", "window", "panel", "panel-tile", "panel-wide")
+            )
             total = int(trial["per_case"])
             start = int(trial["offset"]) + 1
             date = escape(trial["measured_at"][:10])
             rows.append(
-                f"<tr><td>{date}</td><td>{start} to {start + 2 * total - 1}</td>"
+                f"<tr><td>{date}</td><td>{start} to {start + modes * total - 1}</td>"
                 f"<td>{escape(mode)}</td><td>{found} / {total}</td></tr>"
             )
     if not rows:
         return ""
     return f"""<details class="panel"><summary>Recovery checks on known copies</summary>
         <p>Separate experiments on this snapshot, using JPEG copies and crops with known sources.
-        The ranges refer to digest order. Each range alternates between the two transformations.
+        Ranges refer to digest order. File probes alternate two transformations. Panel probes
+        cycle through three transformations of local crops within generated figures.
         Results apply only to those transformations and settings at test time.</p>
         <table><thead><tr><th>Test date</th><th>Source range</th><th>Test</th><th>Found</th></tr></thead>
         <tbody>{"".join(rows)}</tbody></table></details>"""
+
+
+def annual_coverage(folder: Path, manifest_sha256: str) -> str:
+    path = folder / "coverage.json"
+    if not path.exists():
+        return ""
+    verified = read(path)
+    if verified["manifest_sha256"] != manifest_sha256 or verified["screen_sha256"] != digest(
+        (folder / "screen.json").read_bytes()
+    ):
+        return ""
+    fields = ("hits", "selected", "included", "files", "region_indexed", "panel_eligible")
+    rows = []
+    for year, row in [*sorted(verified["by_year"].items()), ("Total", verified["totals"])]:
+        cells = "".join(f"<td>{int(row.get(k, 0)):,}</td>" for k in fields)
+        rows.append(f"<tr><th>{escape(year)}</th>{cells}</tr>")
+    return f"""<div class="panel"><div class="between"><h3>Coverage by first publication year</h3>
+        <span class="tag">Offline replay verified · {escape(verified["verified_at"][:10])}</span></div>
+        <div class="table-wrap"><table><thead><tr><th>Year</th><th>Hits</th><th>Selected</th>
+        <th>With figures</th><th>Files</th><th>Region index</th><th>Panel search eligible</th></tr></thead>
+        <tbody>{"".join(rows)}</tbody></table></div>
+        <p>All years were searched together. Replay checks the cached article records, figure bytes and
+        screen. Human interpretation remains separate. Panel eligibility does not guarantee recovery.</p></div>"""
 
 
 def report(folder: Path) -> Path:
@@ -191,6 +260,12 @@ def report(folder: Path) -> Path:
     coverage = result["coverage"]
     demo = manifest.get("synthetic", False)
     expected = read(folder / "expected.json") if demo else {}
+    if manifest.get("panel_controls"):
+        expected = {
+            key: t["case"]
+            for t in read(folder / "controls.json")["trials"]
+            for key in t["recovered"]
+        }
     events, ai_notes = {}, {}
     for entry in history(folder):
         dest = ai_notes if entry["decision"] == "ai-note" else events
@@ -200,33 +275,59 @@ def report(folder: Path) -> Path:
         if demo
         else (coverage["articles_with_figures"], "Articles with figures"),
         (coverage["figures"], "Figure files"),
-        (coverage["shortlisted"], "Region candidates"),
+        (coverage["shortlisted"], "File pairs shortlisted"),
         (coverage["review_pairs"], "Pairs to inspect"),
     ]
     blocks = "".join(
         f'<div class="stat"><strong>{value:,}</strong>{label}</div>' for value, label in stats
     )
-    cases = "".join(
-        pair_card(
-            folder,
-            i,
-            p,
-            items,
-            events.get(evidence(p)),
-            expected.get(p["id"]),
-            ai_notes.get(evidence(p)),
-        )
-        for i, p in enumerate(result["pairs"], 1)
-    )
-    if not cases:
-        cases = '<div class="panel"><h3>No pairs reached the review threshold</h3><p>Small, smooth or heavily edited regions can escape detection. These results cannot rule out overlap.</p></div>'
+
+    def cards():
+        if not result["pairs"]:
+            yield '<div class="panel"><h3>No pairs reached the review threshold</h3><p>Small, smooth or heavily edited regions can escape detection. These results cannot rule out overlap.</p></div>'
+        for i, p in enumerate(result["pairs"], 1):
+            key = evidence(p)
+            yield pair_card(
+                folder, i, p, items, events.get(key), expected.get(p["id"]), ai_notes.get(key)
+            )
+
+    links = {}
+    for pair in result["pairs"]:
+        section = "Within figures" if pair["kind"] in KINDS else "Between files"
+        links.setdefault(section, escape(pair["id"]))
+    navigation = " · ".join(f'<a href="#pair-{key}">{label}</a>' for label, key in links.items())
     native_summary = ""
     if "native_indexed" in coverage:
         native_summary = f"{coverage['native_indexed']:,} entered the native-scale check. "
+    if "native_compared" in coverage:
+        native_summary += (
+            f"Of the remaining file pairs, {coverage['native_compared']:,} fit the size constraints "
+            f"and {coverage['native_refined']:,} reached full-resolution refinement. "
+        )
+    panel_summary = "<p>This screen compared distinct files only.</p>"
+    panel_count = coverage.get("panel_matches", 0)
+    if "panel_matches" in coverage:
+        panel_summary = f"""<h3>Within each figure</h3>
+        <p>{coverage["panel_eligible"]:,} of {coverage["figures"]:,} figures had enough keypoints or comparable components.
+        {coverage["panel_feature_files"]:,} qualified for textured keypoints, {coverage.get("panel_wide_files", 0):,} for large rectangular panels and {coverage["panel_tile_files"]:,} for
+        {coverage["panel_tile_pairs"]:,} component comparisons. The groups overlap.
+        {coverage["panel_tile_limit"]:,} exceeded the component limit.
+        {panel_count:,} candidates in {coverage["panel_files"]:,} figures passed the checks.
+        A figure can contribute several candidates. Small, sparse or overlapping regions can be missed.</p>"""
+    regions = (
+        coverage["review_pairs"]
+        - coverage["same_pixels"]
+        - coverage.get("native_matches", 0)
+        - panel_count
+    )
     percent = 100 * coverage["region_indexed"] / coverage["figures"]
     extra = controls(folder) if demo else corpus_details(manifest, result, items)
     if not demo:
-        extra += recovery_checks(folder, result["manifest_sha256"])
+        extra = (
+            annual_coverage(folder, result["manifest_sha256"])
+            + extra
+            + recovery_checks(folder, result["manifest_sha256"])
+        )
     title = "Synthetic controls" if demo else "Figure overlap review"
     tag = "Generated examples" if demo else "Private review"
     css = files("oncofig").joinpath("report.css").read_text()
@@ -243,12 +344,20 @@ def report(folder: Path) -> Path:
     <div class="stats">{blocks}</div>{extra}
     <div class="panel"><div class="between"><h3>Local feature coverage</h3><strong>{coverage["region_indexed"]:,} of {coverage["figures"]:,} figures · {percent:.1f}%</strong></div>
     <div class="bar"><div style="width:{percent:.3f}%"></div></div>
-    <p>{coverage["pixel_indexed"]:,} figures entered the identical-pixel check. {native_summary}Local features require texture. All checks compare distinct files and skip repetitions inside a single figure.</p></div>
-    <div class="between section"><h2>Pair review</h2><span class="small">{coverage["same_pixels"]} exact · {coverage.get("native_matches", 0)} native · {coverage["review_pairs"] - coverage["same_pixels"] - coverage.get("native_matches", 0)} regional</span></div>
-    {cases}
-    <footer>Generated locally · {escape(result["screened_at"])} · Snapshot <code>{escape(result["manifest_sha256"][:12])}</code><br>
+    <p>{coverage["pixel_indexed"]:,} figures entered the identical-pixel check. {native_summary}Local features require texture.</p>
+    {panel_summary}</div>
+    <div class="between section"><h2>Pair review</h2><span class="small">{coverage["same_pixels"]} exact · {coverage.get("native_matches", 0)} native · {regions} regional · {panel_count} within figures</span></div>
+    <nav>{navigation}</nav>"""
+    footer = f"""<footer>Generated locally · {escape(result["screened_at"])} · Snapshot <code>{escape(result["manifest_sha256"][:12])}</code><br>
     {"All images are procedural controls." if demo else "Article data from Europe PMC and the U.S. National Library of Medicine, PubMed Central Article Datasets on AWS. This snapshot may be out of date. No endorsement is implied. Keep this report private."}
     </footer></main></body></html>"""
+
+    def chunks():
+        yield markup.encode()
+        for card in cards():
+            yield card.encode()
+        yield footer.encode()
+
     path = folder / "report.html"
-    write(path, markup.encode())
+    write_chunks(path, chunks())
     return path

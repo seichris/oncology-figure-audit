@@ -106,7 +106,7 @@ def make_controls(folder: Path, seed: int, repeats: int) -> dict:
 
 def evaluate(folder: Path, result: dict) -> dict:
     expected = read(folder / "expected.json")
-    observed = {p["id"] for p in result["pairs"]}
+    observed = {p["id"] for p in result["pairs"] if p["left"] != p["right"]}
     counts = Counter(expected.values())
     hits = Counter(expected[k] for k in observed & expected.keys())
     report = {
@@ -115,6 +115,8 @@ def evaluate(folder: Path, result: dict) -> dict:
         "planted": len(expected),
         "other_pairs": result["coverage"]["possible_pairs"] - len(expected),
         "unexpected": len(observed - expected.keys()),
+        "unexpected_panels": result["coverage"]["panel_matches"],
+        "missed": sorted(expected.keys() - observed),
     }
     save(folder / "controls.json", report)
     return report

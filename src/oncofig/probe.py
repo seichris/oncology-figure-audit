@@ -2,19 +2,104 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
 
 import cv2 as cv
+import numpy as np
 
 from .controls import encode
-from .features import decode, describe, scaled, shortlist
+from .features import decode, describe, describe_pixels, scaled, shortlist
+from .panels import MAX_PANEL_POINTS, find_panels
+from .plates import corresponds, expected_region
 from .screen import figures
 from .storage import digest, now, read, save
 from .verify import verify
 from .window import window_match
 
 MODES = ("jpeg", "center-crop")
+PANEL_MODES = ("panel-jpeg", "panel-mirror", "panel-resize")
+
+
+def panel_probe(folder: Path, per_case: int, offset: int, *, random_crop: bool = False) -> dict:
+    """Use one real crop per generated plate. No planted image enters the study."""
+    manifest = folder / "manifest.json"
+    items = figures(read(manifest))
+    unique = {}
+    for i, figure in enumerate(items):
+        unique.setdefault(figure.sha256, i)
+    stop = offset + len(PANEL_MODES) * per_case
+    if not 1 <= per_case <= 100 or offset < 0 or stop > len(unique):
+        raise ValueError(
+            "Choose 1 to 100 per case and provide three distinct images per repetition."
+        )
+    cv.setNumThreads(1)
+    trials = []
+    totals = {mode: Counter() for mode in PANEL_MODES}
+    for pos, key in enumerate(sorted(unique)[offset:stop]):
+        index = unique[key]
+        mode = PANEL_MODES[pos % len(PANEL_MODES)]
+        image = decode(items[index].load(folder))
+        h, w = image.shape[:2]
+        side = min(h, w, 240)
+        y, x = (h - side) // 2, (w - side) // 2
+        if random_crop:
+            y = int(key[-8:-4], 16) % (h - side + 1)
+            x = int(key[-4:], 16) % (w - side + 1)
+        plate = np.full((side + 20, 2 * side + 39, 3), 255, np.uint8)
+        plate[10 : 10 + side, 10 : 10 + side] = image[y : y + side, x : x + side]
+        truth = expected_region(
+            10,
+            10,
+            side + 29,
+            10,
+            side,
+            mirror=mode == "panel-mirror",
+            scale=0.76 if mode == "panel-resize" else 1,
+        )
+        copy = cv.warpAffine(
+            plate, np.array(truth["matrix"]), plate.shape[:2][::-1], borderValue=(255, 255, 255)
+        )
+        plate[:, side + 29 :] = copy[:, side + 29 :]
+        raw = encode(plate, jpeg=True)
+        pixels = decode(raw)
+        f = describe_pixels(pixels, max_points=MAX_PANEL_POINTS)
+        scan = find_panels(0, f, pixels)
+        hits = [m for m in scan.matches if corresponds(asdict(m), truth)]
+        if hits:
+            outcome = hits[0].kind
+        elif not scan.eligible:
+            outcome = "insufficient_support"
+        elif not scan.models:
+            outcome = "no_model"
+        else:
+            outcome = "verification_or_location_miss"
+        totals[mode][outcome] += 1
+        trials.append(
+            {
+                "source_index": index,
+                "mode": mode,
+                "crop": [x, y, side, side],
+                "truth": truth,
+                "plate_sha256": digest(raw),
+                "scan": asdict(scan),
+                "outcome": outcome,
+            }
+        )
+    output = {
+        "measured_at": now(),
+        "manifest_sha256": digest(manifest.read_bytes()),
+        "per_case": per_case,
+        "offset": offset,
+        "source_files": len(items),
+        "crop": "offset-crop" if random_crop else "center-crop",
+        "jpeg_quality": 78,
+        "totals": {k: dict(v) for k, v in totals.items()},
+        "trials": trials,
+    }
+    save(folder / f"panel-probe-{offset}-{per_case}-{output['crop']}.json", output)
+    return output
 
 
 def probe(folder: Path, per_case: int = 32, offset: int = 0, *, random_crop: bool = False) -> dict:
@@ -59,7 +144,11 @@ def probe(folder: Path, per_case: int = 32, offset: int = 0, *, random_crop: boo
     cv.setNumThreads(1)
     with ThreadPoolExecutor(max_workers=2) as pool:
         features = list(pool.map(lambda i: describe(load(i)), range(len(items) + len(variants))))
-    candidates = shortlist(features)
+    # Only the source and its copy can cast votes for their pair. Keep every
+    # distractor in the index so competing neighbours still affect both votes.
+    candidates = shortlist(
+        features, query_ids=set(selected) | set(range(len(items), len(features)))
+    )
     totals = {mode: Counter() for mode in modes}
     trials = []
     for pos, i in enumerate(selected):
