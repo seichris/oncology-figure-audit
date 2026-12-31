@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Local visual overlap screening for open-access oncology figures"
 requires-python = ">=3.12"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
   "defusedxml>=0.7.1,<1",
   "httpx>=0.28,<1",
