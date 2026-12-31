@@ -108,3 +108,7 @@ uv run --offline pytest
 ## Sources
 
 Europe PMC supplies discovery metadata. The U.S. National Library of Medicine supplies full text and images through the [NIH NLM NCBI PubMed Central Article Datasets on AWS](https://registry.opendata.aws/ncbi-pmc/). The first pilot accessed the datasets on 27 December 2026. See the [dataset terms](https://pmc-oa-opendata.s3.amazonaws.com/README.txt). No endorsement is implied. Local snapshots may become outdated. Check article and figure credits before any reuse.
+
+## License
+
+The code and documentation are available under the [MIT License](LICENSE). Articles and figures collected with this tool keep their own licenses and are not included here.
